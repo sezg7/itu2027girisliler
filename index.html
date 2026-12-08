@@ -1776,6 +1776,16 @@ function installPlannerState(state) {
   ['settings', 'targets', 'profile', 'ui'].forEach(function (key) { S[key] = Object.assign({}, defaults[key], S[key]); });
   if (S.settings.breakIdea === 'Gitar (Yousician) veya çizim') S.settings.breakIdea = 'Hobi molası';
   if (!S.settings.breakIdea) S.settings.breakIdea = 'Hobi molası';
+  Object.keys(S.days || {}).forEach(function (date) {
+    (S.days[date] || []).forEach(function (task) {
+      if (!task || task.cat !== 'brk') return;
+      ['title', 'sub'].forEach(function (field) {
+        if (typeof task[field] === 'string') {
+          task[field] = task[field].replace(/Gitar \(Yousician\) veya çizim/g, 'Hobi molası');
+        }
+      });
+    });
+  });
 }
 async function syncAccount(client, userId) {
   var previousClient = cloudClient, previousUserId = cloudUserId;
