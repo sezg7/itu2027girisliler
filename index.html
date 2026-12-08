@@ -1424,7 +1424,7 @@
           <div class="kicker">YKS 2027</div>
           <h2 id="planlayici-page-title">Derece Planlayıcı</h2>
         </div>
-        <p>Planın bu cihazın tarayıcısında saklanır. Farklı cihazlarda kullanmak için planlayıcının Ayarlar sekmesinden yedek alıp içe aktarabilirsin.</p>
+        <p>Giriş yaptığında planın hesabına kaydolur; aynı hesapla diğer cihazlarında da kullanabilirsin.</p>
       </div>
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1707,7 +1707,7 @@ function fresh() {
       paraMin: 50, fenMin: 240, geoMin: 80, matMin: 100, tekrarMin: 30, matShare: 60, geoShare: 50,
       imm: 2, testMin: 20, tempo: 100, mockFrom: '2026-12-28',
       paraText: '20 paragraf + 15 problem (konu özeti kitabıyla)', denemeTime: '10:00', sat: 'TYT', sun: 'AYT', bomb: 150,
-      breakIdea: 'Gitar (Yousician) veya çizim' },
+      breakIdea: 'Hobi molası' },
     phases: [
       { id: 'p1', name: 'Fen Kampı + Matematik Tabanı', from: '2026-11-30', to: '2026-12-31', mode: 'learn', pool: ['tytf', 'aytb', 'aytk'], rot: ['auto','auto','auto','auto','auto'], matRot: ['aytm','tytm','aytm','tytm','aytm'] },
       { id: 'p2', name: 'AYT Fizik + Türev / İntegral', from: '2027-01-01', to: '2027-01-31', mode: 'learn', pool: ['aytf', 'tytk'], rot: ['auto','auto','auto','auto','auto'], matRot: ['aytm','tytm','aytm','tytm','aytm'] },
@@ -1720,15 +1720,148 @@ function fresh() {
 }
 
 var S = null;
+var cloudClient = null, cloudUserId = null, cloudRequestedUserId = '', cloudStatus = 'Giriş yaptığında planın hesabına kaydedilir ve diğer cihazlarında açılır.';
+var cloudQueue = Promise.resolve(), cloudTimer = null, cloudBackupKey = '';
+function updateCloudStatus() {
+  var status = root.querySelector('#yksp-cloud-status');
+  if (status) status.textContent = cloudStatus;
+}
+function downloadJson(data, filename) {
+  var blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  var url = URL.createObjectURL(blob), link = document.createElement('a');
+  link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 500);
+}
+function writeCloudSnapshot(client, ownerId, snapshot) {
+  cloudQueue = cloudQueue.then(async function () {
+    var updatedAt = new Date().toISOString();
+    var result = await client.from('planner_data').upsert({
+      owner_id: ownerId, data: snapshot, updated_at: updatedAt
+    }, { onConflict: 'owner_id' });
+    if (result.error) throw result.error;
+    if (cloudUserId === ownerId) {
+      S._plannerCloudOwnerId = ownerId;
+      S._plannerSyncedAt = updatedAt;
+      try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+      cloudStatus = 'Planın hesabına kaydedildi. Bu hesabı kullandığında diğer cihazlarında da açılır.';
+      updateCloudStatus();
+    }
+  }).catch(function (error) {
+    cloudStatus = 'Bulut eşitlemesi yapılamadı. Supabase planlayıcı SQL geçişini kontrol et; cihazdaki kayıt korunuyor.';
+    console.error('Planlayıcı bulut eşitleme hatası:', error);
+    updateCloudStatus();
+  });
+  return cloudQueue;
+}
+function saveCloudSnapshot() {
+  if (!cloudClient || !cloudUserId) return;
+  var ownerId = cloudUserId, snapshot;
+  try { snapshot = JSON.parse(JSON.stringify(S)); } catch (e) { return; }
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(function () {
+    cloudTimer = null;
+    if (cloudUserId === ownerId) writeCloudSnapshot(cloudClient, ownerId, snapshot);
+  }, 500);
+}
+function preserveLocalBackup(userId) {
+  var raw = '';
+  try { raw = localStorage.getItem(KEY) || ''; } catch (e) {}
+  if (!raw || !userId) return '';
+  var backupKey = 'yksp_v2_backup_' + userId;
+  try { localStorage.setItem(backupKey, raw); return backupKey; } catch (e) { return ''; }
+}
+function installPlannerState(state) {
+  var defaults = fresh();
+  S = state;
+  ['settings', 'targets', 'profile', 'ui'].forEach(function (key) { S[key] = Object.assign({}, defaults[key], S[key]); });
+  if (S.settings.breakIdea === 'Gitar (Yousician) veya çizim') S.settings.breakIdea = 'Hobi molası';
+  if (!S.settings.breakIdea) S.settings.breakIdea = 'Hobi molası';
+}
+async function syncAccount(client, userId) {
+  var previousClient = cloudClient, previousUserId = cloudUserId;
+  if (cloudTimer && previousClient && previousUserId) {
+    clearTimeout(cloudTimer);
+    cloudTimer = null;
+    var pendingSnapshot;
+    try { pendingSnapshot = JSON.parse(JSON.stringify(S)); } catch (e) {}
+    if (pendingSnapshot) await writeCloudSnapshot(previousClient, previousUserId, pendingSnapshot);
+  }
+  cloudClient = client || null;
+  cloudUserId = null;
+  cloudRequestedUserId = client && userId ? userId : '';
+  cloudBackupKey = '';
+  if (!client || !userId) {
+    cloudStatus = 'Giriş yaptığında planın hesabına kaydedilir ve diğer cihazlarında açılır.';
+    updateCloudStatus();
+    return;
+  }
+  cloudStatus = 'Plan hesabınla eşitleniyor…';
+  updateCloudStatus();
+  try {
+    try { if (localStorage.getItem('yksp_v2_backup_' + userId)) cloudBackupKey = 'yksp_v2_backup_' + userId; } catch (e) {}
+    await cloudQueue;
+    var localState = S, localOwner = localState._plannerCloudOwnerId || '';
+    var ownerMismatch = !!(localOwner && localOwner !== userId);
+    if (ownerMismatch) {
+      preserveLocalBackup(localOwner);
+      localState = fresh();
+    }
+    var response = await client.from('planner_data').select('data,updated_at').eq('owner_id', userId).maybeSingle();
+    if (response.error) throw response.error;
+    var cloudRow = response.data;
+    if (cloudRow) {
+      if (!cloudRow.data || cloudRow.data.v !== 2 || !cloudRow.data.tracks || !cloudRow.data.settings) {
+        throw new Error('Buluttaki plan verisi beklenen biçimde değil; mevcut cihaz verisi korunuyor.');
+      }
+      var localTime = Date.parse(localState._plannerUpdatedAt || '');
+      var remoteTime = Date.parse(cloudRow.updated_at || '');
+      if (!ownerMismatch && localTime && (!remoteTime || localTime > remoteTime)) {
+        S = localState;
+        S._plannerCloudOwnerId = userId;
+        cloudUserId = userId;
+        saveCloudSnapshot();
+        cloudStatus = 'Bu cihazdaki daha yeni plan hesabına aktarılıyor…';
+      } else {
+        if (!ownerMismatch && !localState._plannerCloudOwnerId && !localState._plannerSyncedAt && !localState.firstRun) {
+          cloudBackupKey = preserveLocalBackup(userId);
+        }
+        installPlannerState(cloudRow.data);
+        S._plannerCloudOwnerId = userId;
+        S._plannerSyncedAt = cloudRow.updated_at;
+        cloudUserId = userId;
+        if (S.genOn !== todayStr()) generate(); else saveState();
+        cloudStatus = cloudBackupKey
+          ? 'Hesabındaki plan yüklendi. Bu cihazdaki eski plan silinmeden yedeklendi; istersen yedeği indir.'
+          : 'Planın hesabına yüklendi ve diğer cihazlarında kullanılabilir.';
+      }
+    } else {
+      S = localState;
+      S._plannerCloudOwnerId = userId;
+      cloudUserId = userId;
+      saveCloudSnapshot();
+      cloudStatus = 'Bu cihazdaki plan hesabına kaydediliyor…';
+    }
+    updateCloudStatus();
+    render();
+  } catch (error) {
+    cloudUserId = null;
+    cloudStatus = 'Bulut eşitlemesi yapılamadı. Supabase planlayıcı SQL geçişini kontrol et; cihazdaki kayıt korunuyor.';
+    console.error('Planlayıcı hesabı eşitlenemedi:', error);
+    updateCloudStatus();
+  }
+}
 function loadState() {
   try { var r = JSON.parse(localStorage.getItem(KEY)); if (r && r.v === 2 && r.tracks && r.settings) return r; } catch (e) {}
   return null;
 }
-function saveState() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+function saveState() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+  saveCloudSnapshot();
+}
 var isNew = false;
 S = loadState();
 if (!S) { S = fresh(); isNew = true; }
-else { var fr = fresh(); ['settings', 'targets', 'profile', 'ui'].forEach(function (k) { S[k] = Object.assign({}, fr[k], S[k]); }); }
+else installPlannerState(S);
 var tr = function (id) { return S.tracks.filter(function (t) { return t.id === id; })[0]; };
 
 /* ════════════ Plan üretici ════════════ */
@@ -2055,12 +2188,11 @@ function inp(path, label, type, o) {
 function selp(path, label, list) { return '<label class="f">' + label + '<select data-path="' + path + '" data-type="txt">' + opts(list, getPath(path)) + '</select></label>'; }
 
 function header() {
-  var t = todayStr(), st = S.settings, yk = diffD(t, st.yks), rz = diffD(t, st.ramazan), pc = dayPct(t), sk = streak();
+  var t = todayStr(), pc = dayPct(t), sk = streak();
   var ph = S.phases.filter(function (p) { return t >= p.from && t <= p.to; })[0];
   var tabs = [['today', 'Bugün'], ['week', 'Hafta'], ['courses', 'Dersler'], ['mocks', 'Denemeler'], ['settings', 'Ayarlar']];
   return '<header class="hero"><div><div class="eyebrow">' + esc(S.profile.name ? S.profile.name + ' • ' : '') + esc(S.profile.goal) + (S.profile.goalRank ? ' • ilk ' + esc(S.profile.goalRank) : '') + '</div>' +
-    '<h1>YKS 2027 Derece Planlayıcı</h1><div class="pills"><span class="pill"><b>' + (yk >= 0 ? yk : 0) + '</b>gün YKS\'ye</span>' +
-    (rz > 0 ? '<span class="pill"><b>' + rz + '</b>gün Ramazan\'a</span>' : '') + '<span class="pill"><b>' + sk + '</b>gün seri</span>' +
+    '<h1>YKS 2027 Derece Planlayıcı</h1><div class="pills">' + '<span class="pill"><b>' + sk + '</b>gün seri</span>' +
     '<span class="pill">' + esc(ph ? ph.name : 'Plan dışı') + '</span></div></div>' +
     '<div class="hero-r"><div class="ringbox"><div class="ring">' + ringSvg(pc, 68, 8, '#9be8cf') + '<span>%' + pc + '</span></div><div>Bugünkü<br>ilerleme</div></div>' +
     '<button class="iconbtn" data-act="theme" title="Açık / koyu tema" aria-label="Tema">' + ico('theme') + '</button></div></header>' +
@@ -2108,7 +2240,7 @@ var TIPS = [
   'Deneme kadar deneme analizi de önemli. Analizi atlama; aynı yanlış iki kez gelmesin.',
   'Matematikte yanlış yaptığın soruyu 2 gün sonra çözüme bakmadan sıfırdan tekrar çöz.',
   'Gün aksadıysa "Hafif" ya da "Asgari" moduna geç. Planı bırakma, küçült. Kalan iş otomatik dağılır.',
-  'Gitar / çizim molasında telefonu başka odaya bırak. Mola gerçekten dinlendirsin.',
+  'Hobi molasında telefonu bir kenara bırak. Mola gerçekten dinlendirsin.',
   'TYT matematiğin yaklaşık yarısı problem, Türkçenin üçte ikisinden fazlası paragraf. Sabah rutinini kaçırma.',
   'AYT matematikte trigonometri tek başına ~5 soru. Türev ve integralle birlikte yaklaşık 12 soru eder.',
   'Uyku saatini sabitlemeye çalış. Düzenli uyku ertesi günün video temposunu doğrudan etkiler.',
@@ -2159,7 +2291,27 @@ function vWeek() {
           (k.nochk ? '<span></span>' : '<button class="chk" role="checkbox" aria-checked="' + (k.done ? 'true' : 'false') + '" aria-label="Tamamlandı" data-act="chk" data-d="' + d + '" data-id="' + k.id + '">' + CHECK + '</button>') + '</div>';
       }).join('') : '<div class="mut sm">Plan yok.</div>') + '</div>';
   }
-  return '<div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn ghost xs" data-act="wk" data-v="-1">← Önceki</button><button class="btn ghost xs" data-act="wk" data-v="0">Bu hafta</button><button class="btn ghost xs" data-act="wk" data-v="1">Sonraki →</button><b>' + fmt(ws) + ' – ' + fmt(addD(ws, 6)) + '</b></div><div class="wk">' + cols + '</div>';
+  return '<div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn ghost xs" data-act="wk" data-v="-1">← Önceki</button><button class="btn ghost xs" data-act="wk" data-v="0">Bu hafta</button><button class="btn ghost xs" data-act="wk" data-v="1">Sonraki →</button><b>' + fmt(ws) + ' – ' + fmt(addD(ws, 6)) + '</b><button class="btn xs" data-act="printWeek">Haftalık planı PDF indir</button></div><div class="wk">' + cols + '</div>';
+}
+function printWeek() {
+  var ws = weekStart(S.ui.weekOff), html = '';
+  for (var i = 0; i < 7; i++) {
+    var d = addD(ws, i), tasks = sortedDay(d).filter(function (k) { return k.cat !== 'brk'; });
+    html += '<section><h2>' + esc(GUN[i]) + ' · ' + esc(fmtL(d)) + '</h2>' +
+      (tasks.length ? '<ul>' + tasks.map(function (k) {
+        return '<li><b>' + esc(k.time || '') + (k.time ? ' · ' : '') + '</b>' + (k.tn ? '<strong>' + esc(k.tn) + ' — </strong>' : '') + esc(k.title) +
+          (k.kind === 'vid' || k.kind === 'test' ? ' (' + k.n + (k.kind === 'vid' ? ' video' : ' test') + ')' : '') +
+          (k.sub ? '<small>' + esc(k.sub) + '</small>' : '') + (k.done ? ' <span>✓ Tamamlandı</span>' : '') + '</li>';
+      }).join('') + '</ul>' : '<p>Planlanmış görev yok.</p>') + '</section>';
+  }
+  var popup = window.open('', '_blank');
+  if (!popup) { alert('PDF oluşturmak için açılan pencereye izin verip düğmeye yeniden bas.'); return; }
+  popup.document.open();
+  popup.document.write('<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Haftalık plan · ' + esc(fmt(ws)) + '</title><style>' +
+    'body{font:13px Arial,sans-serif;color:#17232a;margin:22px}header{margin-bottom:18px}h1{font-size:22px;margin:0 0 5px}header p{margin:0;color:#52636b}' +
+    '.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}section{border:1px solid #cbd5da;border-radius:8px;padding:10px;break-inside:avoid}h2{font-size:15px;margin:0 0 7px}ul{margin:0;padding:0;list-style:none}li{padding:5px 0;border-top:1px solid #e6eaed;line-height:1.35}li:first-child{border-top:0}small{display:block;color:#52636b;margin:2px 0 0 4px}span{color:#267657;font-size:11px}@page{size:auto;margin:12mm}@media print{body{margin:0}}</style></head><body><header><h1>Haftalık çalışma planı</h1><p>' + esc(fmtL(ws)) + ' – ' + esc(fmtL(addD(ws, 6))) + '</p></header><main class="grid">' + html + '</main></body></html>');
+  popup.document.close();
+  setTimeout(function () { popup.focus(); popup.print(); }, 250);
 }
 
 function needInfo() {
@@ -2303,7 +2455,10 @@ function vSettings() {
   h += '</div></div><div>';
   h += '<div class="card"><h2>Plan</h2><button class="btn" style="width:100%;margin-bottom:8px" data-act="regen">Bugünden yeniden hesapla</button><p class="mut sm">Geçmiş günler korunur. Yapılmayan işler bugünden itibaren yeniden dağıtılır. Ayar değiştirince plan zaten kendiliğinden güncellenir.</p></div>';
   h += '<div class="card"><h2>Plan nasıl çalışıyor?</h2><ul class="cl sm"><li><b>Zaman bütçesi:</b> her blok senin belirlediğin dakikaya göre doldurulur. Sığmayan iş ertesi günlere kayar, gün asla şişmez.</li><li><b>Video sonra hemen test:</b> bir konunun videoları bitince o konudan test çözülür. Kalan süre, ÖSYM\'de en çok soru çıkan konulardan teste gider.</li><li><b>Günde tek fen dersi:</b> hedef tarihine en çok yetişmesi gereken ders seçilir, art arda aynı ders seçilmemeye çalışılır.</li><li><b>Aralıklı tekrar:</b> konu bitince 1., 3., 7. ve 21. günlerde tekrar kaydı çıkar.</li><li><b>Hafif / Asgari gün:</b> zor günde yükü küçültür, kalan iş otomatik dağılır.</li><li><b>Hata defteri:</b> tekrarlayan hata konuları plana öncelik olarak eklenebilir.</li></ul></div>';
-  h += '<div class="card"><h2>Veri</h2><button class="btn ghost" style="width:100%;margin-bottom:8px" data-act="export">Yedeği indir (JSON)</button><label class="btn ghost" style="display:block;text-align:center;margin-bottom:8px;cursor:pointer">Yedeği yükle<input type="file" accept=".json" data-act="import" style="display:none"></label><button class="btn danger" style="width:100%" data-act="reset">Her şeyi sıfırla</button><p class="mut sm" style="margin-top:8px">Veriler yalnızca bu tarayıcıda saklanır. Cihaz ya da tarayıcı değiştirmeden önce yedek al.</p></div>';
+  h += '<div class="card"><h2>Veri</h2><p id="yksp-cloud-status" class="mut sm" aria-live="polite">' + esc(cloudStatus) + '</p>' +
+    '<button class="btn ghost" style="width:100%;margin:8px 0" data-act="cloudSync">Bulutla şimdi eşitle</button>' +
+    (cloudBackupKey ? '<button class="btn ghost" style="width:100%;margin-bottom:8px" data-act="downloadOldBackup">Bu cihazdaki eski plan yedeğini indir</button>' : '') +
+    '<button class="btn ghost" style="width:100%;margin-bottom:8px" data-act="export">Yedeği indir (JSON)</button><label class="btn ghost" style="display:block;text-align:center;margin-bottom:8px;cursor:pointer">Yedeği yükle<input type="file" accept=".json" data-act="import" style="display:none"></label><button class="btn danger" style="width:100%" data-act="reset">Her şeyi sıfırla</button><p class="mut sm" style="margin-top:8px">Planın Supabase hesabına kaydedilir. Aynı hesapla giriş yaparak diğer cihazlarında da kullanabilirsin. Ayrıca JSON yedeği alabilirsin.</p></div>';
   return h + '</div></div>';
 }
 function onboarding() {
@@ -2322,7 +2477,7 @@ function render() {
 }
 
 /* ════════════ Olaylar ════════════ */
-function commit(regen) { if (regen) generate(); else saveState(); render(); }
+function commit(regen) { S._plannerUpdatedAt = new Date().toISOString(); if (regen) generate(); else saveState(); render(); }
 var PRESETS = { rahat: { fenMin: 170, geoMin: 60, matMin: 80, tekrarMin: 25, paraMin: 45 }, dengeli: { fenMin: 240, geoMin: 80, matMin: 100, tekrarMin: 30, paraMin: 50 }, yogun: { fenMin: 290, geoMin: 90, matMin: 120, tekrarMin: 30, paraMin: 50 } };
 function spread(t, total) {
   var sum = t.topics.reduce(function (s, x) { return s + x.videos; }, 0); if (!sum || total < 1) return;
@@ -2362,15 +2517,20 @@ root.addEventListener('click', function (e) {
   else if (a === 'shiftDL') { S.tracks.forEach(function (x) { var p = S.proj[x.id]; if (p && p.lastVid && p.lastVid > x.deadline) x.deadline = p.lastVid; }); commit(true); }
   else if (a === 'addPhase') { var l = S.phases[S.phases.length - 1]; S.phases.push({ id: 'p' + uid(), name: 'Yeni faz', from: l ? addD(l.to, 1) : todayStr(), to: l ? addD(l.to, 30) : addD(todayStr(), 30), mode: 'review', pool: [], rot: ['auto','auto','auto','auto','auto'], matRot: ['aytm','tytm','aytm','tytm','aytm'] }); commit(true); }
   else if (a === 'delPhase') { if (confirm('Faz silinsin mi?')) { S.phases = S.phases.filter(function (p) { return p.id !== b.dataset.id; }); commit(true); } }
-  else if (a === 'export') { var blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' }), u = URL.createObjectURL(blob), ln = document.createElement('a'); ln.href = u; ln.download = 'yks-planlayici-yedek.json'; document.body.appendChild(ln); ln.click(); ln.remove(); setTimeout(function () { URL.revokeObjectURL(u); }, 500); }
-  else if (a === 'reset') { if (confirm('Tüm plan ve ilerleme silinecek. Emin misin?')) { S = fresh(); S.firstRun = false; generate(); render(); } }
+  else if (a === 'printWeek') printWeek();
+  else if (a === 'cloudSync') { if (cloudClient && cloudRequestedUserId) syncAccount(cloudClient, cloudRequestedUserId); else { cloudStatus = 'Bulut eşitlemesi için önce site hesabına giriş yap.'; updateCloudStatus(); } }
+  else if (a === 'downloadOldBackup') {
+    try { var backup = localStorage.getItem(cloudBackupKey); if (backup) downloadJson(JSON.parse(backup), 'yks-planlayici-eski-cihaz-yedegi.json'); } catch (err) { alert('Eski cihaz yedeği okunamadı.'); }
+  }
+  else if (a === 'export') downloadJson(S, 'yks-planlayici-yedek.json');
+  else if (a === 'reset') { if (confirm('Tüm plan ve ilerleme silinecek. Emin misin?')) { S = fresh(); S.firstRun = false; S._plannerUpdatedAt = new Date().toISOString(); generate(); render(); } }
   else if (a === 'onbskip') { S.firstRun = false; commit(true); }
 });
 root.addEventListener('change', function (e) {
   var el = e.target;
   if (el.dataset.act === 'rev') { var r = S.reviews.filter(function (x) { return x.id === el.dataset.id; })[0]; if (r) { r.done = el.checked; commit(); } return; }
   if (el.dataset.act === 'modesel') { var d = el.dataset.d; if (el.value === 'n') delete S.dayMode[d]; else S.dayMode[d] = el.value; commit(true); return; }
-  if (el.dataset.act === 'import') { var f = el.files[0]; if (!f) return; var rd = new FileReader(); rd.onload = function () { try { var o = JSON.parse(rd.result); if (o.v === 2 && o.tracks && o.settings) { S = o; generate(); render(); } else alert('Geçersiz yedek dosyası.'); } catch (err) { alert('Dosya okunamadı.'); } }; rd.readAsText(f); return; }
+  if (el.dataset.act === 'import') { var f = el.files[0]; if (!f) return; var rd = new FileReader(); rd.onload = function () { try { var o = JSON.parse(rd.result); if (o.v === 2 && o.tracks && o.settings) { installPlannerState(o); S._plannerUpdatedAt = new Date().toISOString(); generate(); render(); } else alert('Geçersiz yedek dosyası.'); } catch (err) { alert('Dosya okunamadı.'); } }; rd.readAsText(f); return; }
   if (el.id === 'yksp-et') { var t0 = tr(el.value); var sl = root.querySelector('#yksp-etp'); if (t0 && sl) sl.innerHTML = t0.topics.map(function (x) { return '<option>' + esc(x.name) + '</option>'; }).join(''); return; }
   if (el.dataset.path) { var ks = el.dataset.path.split('.'), o2 = S; for (var i = 0; i < ks.length - 1; i++) o2 = o2[ks[i]]; o2[ks[ks.length - 1]] = el.dataset.type === 'num' ? num(el.value) : el.value; commit(true); return; }
   if (el.dataset.tr !== undefined) {
@@ -2406,7 +2566,7 @@ root.addEventListener('submit', function (e) {
 
 if (isNew || S.genOn !== todayStr()) generate();
 render();
-window.YKSPlanner = { regen: function () { commit(true); }, reset: function () { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); } };
+window.YKSPlanner = { regen: function () { commit(true); }, reset: function () { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); }, syncAccount: syncAccount };
 })();
 </script>
 
@@ -3160,6 +3320,10 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
             currentProfile = profile;
           } else {
             currentProfile = null;
+          }
+
+          if (window.YKSPlanner && typeof window.YKSPlanner.syncAccount === "function") {
+            await window.YKSPlanner.syncAccount(sb, currentSessionUser ? currentSessionUser.id : null);
           }
 
           await fetchCloudRecords();
