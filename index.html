@@ -3439,7 +3439,7 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
           resolve("");
           return;
         }
-        if (!file.type.startsWith("image/") || file.size > 15 * 1024 * 1024) {
+        if (!file.type || !file.type.startsWith("image/") || file.size > 15 * 1024 * 1024) {
           reject(new Error("Görsel türü geçerli olmalı ve dosya 15 MB'tan küçük olmalıdır."));
           return;
         }
@@ -3451,6 +3451,10 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
         resizeImageToBlob(fileInput, async (blob) => {
           if (!blob) {
             reject(new Error("Fotoğraf okunamadı. Başka bir görsel deneyin."));
+            return;
+          }
+          if (blob.size > 5 * 1024 * 1024) {
+            reject(new Error("Fotoğraf sıkıştırıldıktan sonra da 5 MB sınırını aşıyor. Daha küçük bir görsel deneyin."));
             return;
           }
           const objectName = `${ownerId}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`;
