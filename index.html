@@ -3812,6 +3812,33 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
       return aOrder - bOrder || String(a.name || "").localeCompare(String(b.name || ""), "tr");
     }
 
+    function examIdentity(name, type, date) {
+      return [
+        String(name || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("tr-TR"),
+        String(type || "").trim().toLocaleUpperCase("tr-TR"),
+        String(date || "").trim()
+      ].join("\u0000");
+    }
+
+    function findDuplicateExam(name, type, date, exceptId) {
+      const identity = examIdentity(name, type, date);
+      return state.exams.find(exam =>
+        exam.id !== exceptId &&
+        examIdentity(exam.name, exam.type, exam.date) === identity
+      );
+    }
+
+    function getDuplicateExamGroups(exams) {
+      const groups = new Map();
+      exams.forEach(exam => {
+        const key = examIdentity(exam.name, exam.type, exam.date);
+        if (!key.replace(/\u0000/g, "")) return;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(exam);
+      });
+      return [...groups.values()].filter(group => group.length > 1);
+    }
+
     /* 01. Ortak Deneme Kartları & Haftalık Sıralama */
     function renderExams() {
       const cards = document.getElementById("exam-cards");
@@ -5534,6 +5561,17 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
           </div>
         `;
       } else if (activeAdminTab === "exams") {
+        const duplicateGroups = getDuplicateExamGroups(state.exams);
+        const duplicateNotice = duplicateGroups.length
+          ? `<div class="empty" role="status" style="margin-bottom:12px;text-align:left;">
+              Aynı ad, tür ve tarihle ${duplicateGroups.length} yinelenen deneme grubu bulundu:
+              ${duplicateGroups.map(group => {
+                const exam = group[0];
+                return `<strong>${escapeHtml(exam.name)} (${escapeHtml(exam.type)}, ${escapeHtml(exam.date)})</strong> · ${group.length} kayıt`;
+              }).join("; ")}.
+              Kayıtlarınız korunuyor; sistem bunları otomatik silmez veya birleştirmez.
+            </div>`
+          : "";
         tabBody = `
           <div class="two-col">
             <div class="panel">
@@ -5572,6 +5610,7 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
             <div class="panel">
               <h3>Mevcut Ortak Denemeler</h3>
               <p class="panel-sub">Denemeye sonradan PDF veya çözüm bağlantısı eklemek için başlığı açıp kaydedin.</p>
+              ${duplicateNotice}
               ${[...state.exams].sort(compareExamDates).map(ex => `
                 <details class="post-card" style="margin-bottom:10px;padding:12px;">
                   <summary style="cursor:pointer;">
@@ -5652,15 +5691,21 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
       if (!isAdmin()) return;
       const type = document.getElementById("adm-ex-type").value;
       const maxQ = type === "AYT" ? 80 : type === "BRANŞ" ? 40 : 120;
+      const name = document.getElementById("adm-ex-name").value.trim();
       const date = document.getElementById("adm-ex-date").value;
-      if (!date) {
-        alert("Lütfen deneme tarihini girin.");
+      if (!name || !date) {
+        alert("Lütfen deneme adını ve tarihini girin.");
+        return;
+      }
+      const duplicate = findDuplicateExam(name, type, date);
+      if (duplicate) {
+        alert(`Bu deneme zaten takvimde kayıtlı: "${duplicate.name}". Yeni kayıt eklemek yerine mevcut denemeyi düzenleyin.`);
         return;
       }
       state.exams.push({
         id: "ex-" + Date.now(),
         _ownerId: currentSessionUser.id,
-        name: document.getElementById("adm-ex-name").value.trim(),
+        name,
         type,
         maxQ,
         date,
@@ -5686,6 +5731,11 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
       const date = form.elements.namedItem("date").value;
       if (!name || !date || !["TYT", "AYT", "BRANŞ"].includes(type)) {
         alert("Deneme adı, türü ve tarihini kontrol edin.");
+        return;
+      }
+      const duplicate = findDuplicateExam(name, type, date, exId);
+      if (duplicate) {
+        alert(`Bu deneme başka bir kayıtla aynı ad, tür ve tarihe sahip: "${duplicate.name}". Düzenlemeyi kaydetmeden önce mevcut kayıtları kontrol edin.`);
         return;
       }
       exam.name = name;
