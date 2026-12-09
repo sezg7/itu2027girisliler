@@ -3828,17 +3828,6 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
       );
     }
 
-    function getDuplicateExamGroups(exams) {
-      const groups = new Map();
-      exams.forEach(exam => {
-        const key = examIdentity(exam.name, exam.type, exam.date);
-        if (!key.replace(/\u0000/g, "")) return;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(exam);
-      });
-      return [...groups.values()].filter(group => group.length > 1);
-    }
-
     /* 01. Ortak Deneme Kartları & Haftalık Sıralama */
     function renderExams() {
       const cards = document.getElementById("exam-cards");
@@ -5561,17 +5550,6 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
           </div>
         `;
       } else if (activeAdminTab === "exams") {
-        const duplicateGroups = getDuplicateExamGroups(state.exams);
-        const duplicateNotice = duplicateGroups.length
-          ? `<div class="empty" role="status" style="margin-bottom:12px;text-align:left;">
-              Aynı ad, tür ve tarihle ${duplicateGroups.length} yinelenen deneme grubu bulundu:
-              ${duplicateGroups.map(group => {
-                const exam = group[0];
-                return `<strong>${escapeHtml(exam.name)} (${escapeHtml(exam.type)}, ${escapeHtml(exam.date)})</strong> · ${group.length} kayıt`;
-              }).join("; ")}.
-              Kayıtlarınız korunuyor; sistem bunları otomatik silmez veya birleştirmez.
-            </div>`
-          : "";
         tabBody = `
           <div class="two-col">
             <div class="panel">
@@ -5610,7 +5588,6 @@ window.YKSPlanner = { regen: function () { commit(true); }, reset: function () {
             <div class="panel">
               <h3>Mevcut Ortak Denemeler</h3>
               <p class="panel-sub">Denemeye sonradan PDF veya çözüm bağlantısı eklemek için başlığı açıp kaydedin.</p>
-              ${duplicateNotice}
               ${[...state.exams].sort(compareExamDates).map(ex => `
                 <details class="post-card" style="margin-bottom:10px;padding:12px;">
                   <summary style="cursor:pointer;">
